@@ -214,3 +214,65 @@ coverage gate before a reviewer even needs to ask for tests.
    produce spurious failures against a single file).
 5. Before opening a PR, run the full local CI equivalent: `npm run
    typecheck`, `npm run lint`, `npm test`, `npm run build`.
+
+## Documentation CI checks
+
+The `.github/workflows/docs-check.yml` workflow runs on every push to `main`
+or `develop` and on every pull request targeting those branches. It has one
+job, `docs-lint`, with three steps:
+
+1. **Markdown style** — runs `markdownlint-cli` against `docs/**/*.md` using
+   the rules in `.markdownlint.json`. This step is advisory (`|| true`), so
+   it reports warnings but does not fail the build. The disabled rules are:
+   `MD013` (line length), `MD033` (inline HTML), `MD041` (first-line heading),
+   and `MD024` (duplicate headings) — all of which produce false positives for
+   SDK reference docs.
+
+2. **Internal link check** — a bash script that walks every `.md` file under
+   `docs/`, extracts relative markdown links (skipping `http*` and `#anchor`
+   links), resolves each link relative to the file that contains it, and
+   checks whether the target path exists on disk. This step **does** fail CI
+   if any broken link is found.
+
+3. **Code fence language check** — advisory grep for bare ` ``` ` fences
+   (without a language identifier). Reports a warning but does not fail.
+
+### Fixing a broken internal link
+
+The broken-link step prints the source file, the offending link text, and the
+resolved path it tried to open:
+
+```
+BROKEN LINK in docs/recipes/12-path-payment.md: ../lazy-loading.md (resolved: docs/recipes/../lazy-loading.md)
+```
+
+To fix it, open the listed source file, locate the link, and correct the
+relative path so it points to an existing file. Common causes:
+
+- A doc was renamed or moved without updating references to it.
+- A link uses an absolute-style path that works in a browser but not on disk
+  (e.g. `/docs/foo.md` instead of `../foo.md`).
+- A typo in the filename.
+
+### Fixing markdownlint warnings
+
+Run the check locally with:
+
+```bash
+npx markdownlint-cli "docs/**/*.md" --config .markdownlint.json
+```
+
+Each warning includes the file path, line number, and rule ID (e.g.
+`MD022/blanks-around-headings`). The [markdownlint rule
+reference](https://github.com/DavidAnson/markdownlint/blob/main/doc/Rules.md)
+explains each rule and shows compliant examples. Because this step is advisory
+in CI, warnings will not block a merge, but keeping them clean makes the docs
+easier to read and diff.
+
+### Reading CI output
+
+In the GitHub Actions run, expand the **Check for broken internal links** step
+to see the full list of broken paths. The step exits with code 1 and fails the
+job if any are found — fix all reported links before merging. The **Check
+markdown style** and **Check code fences** steps are advisory and always
+appear green regardless of their output; expand them to read the warnings.

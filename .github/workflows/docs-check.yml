@@ -1,0 +1,63 @@
+name: Docs Check
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+permissions:
+  contents: read
+
+jobs:
+  docs-lint:
+    name: Docs Lint
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm install --legacy-peer-deps --no-fund
+
+      - name: Check markdown style (advisory)
+        run: npx --yes markdownlint-cli "docs/**/*.md" --config .markdownlint.json || true
+
+      - name: Check for broken internal links
+        run: |
+          set +e
+          BROKEN=0
+          while IFS= read -r file; do
+            # Extract relative (non-http) markdown links from the file
+            grep -oP '\[.*?\]\(\K[^)]+' "$file" | while IFS= read -r link; do
+              # Skip external URLs and anchor-only links
+              if [[ "$link" == http* ]] || [[ "$link" == "#"* ]]; then
+                continue
+              fi
+              # Strip any trailing anchor fragment
+              target="${link%%#*}"
+              # Resolve relative to the directory of the source file
+              dir="$(dirname "$file")"
+              resolved="$dir/$target"
+              if [ ! -e "$resolved" ]; then
+                echo "BROKEN LINK in $file: $link (resolved: $resolved)"
+                echo 1 > /tmp/broken_link_found
+              fi
+            done
+          done < <(find docs/ -name "*.md")
+
+          if [ -f /tmp/broken_link_found ]; then
+            rm /tmp/broken_link_found
+            exit 1
+          fi
+          echo "All internal links are valid."
+
+      - name: Check code fences for language identifiers (advisory)
+        run: |
+          grep -rn '^```$' docs/ && echo "Warning: found code fences without language identifiers" || echo "All code fences have language identifiers"

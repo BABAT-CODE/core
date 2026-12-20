@@ -248,3 +248,92 @@ describe("LocalStorageCursorStore storage validation", () => {
     expect(Array.from(entries.keys())).toStrictEqual(["unrelated"]);
   });
 });
+
+describe("recovery and duplicate-event deduplication", () => {
+  it("skips already-processed IDs when replaying from a saved cursor after disconnect", async () => {
+    const cursorStore = new MemoryCursorStore();
+    const dedup = new PersistentEventDeduplicationStore();
+    const processed: string[] = [];
+
+    async function processWithDedup(
+      events: Array<{ id: string; cursor: string }>,
+    ): Promise<void> {
+      for (const event of events) {
+        if (await dedup.has(event.id)) continue;
+        processed.push(event.id);
+        await dedup.add(event.id);
+        await cursorStore.save("stream", event.cursor);
+      }
+    }
+
+    // First run: process E1, E2, E3 — consumer then disconnects.
+    await processWithDedup([
+      { id: "E1", cursor: "cursor:E1" },
+      { id: "E2", cursor: "cursor:E2" },
+      { id: "E3", cursor: "cursor:E3" },
+    ]);
+
+    expect(processed).toStrictEqual(["E1", "E2", "E3"]);
+    expect(await cursorStore.load("stream")).toBe("cursor:E3");
+
+    // Reconnect: stream replays E2 and E3 (overlap), then delivers E4 (new).
+    await processWithDedup([
+      { id: "E2", cursor: "cursor:E2" },
+      { id: "E3", cursor: "cursor:E3" },
+      { id: "E4", cursor: "cursor:E4" },
+    ]);
+
+    // E2 and E3 are deduplicated; only E4 is processed.
+    expect(processed).toStrictEqual(["E1", "E2", "E3", "E4"]);
+    expect(await cursorStore.load("stream")).toBe("cursor:E4");
+  });
+
+  it("processes a new event ID that arrives after the saved cursor", async () => {
+    const cursorStore = new MemoryCursorStore();
+    const dedup = new PersistentEventDeduplicationStore();
+    const processed: string[] = [];
+
+    // Seed dedup with two already-seen IDs (simulating a prior session).
+    await dedup.add("E1");
+    await dedup.add("E2");
+    await cursorStore.save("stream", "cursor:E2");
+
+    for (const event of [
+      { id: "E1", cursor: "cursor:E1" },
+      { id: "E2", cursor: "cursor:E2" },
+      { id: "E3", cursor: "cursor:E3" }, // genuinely new
+    ]) {
+      if (await dedup.has(event.id)) continue;
+      processed.push(event.id);
+      await dedup.add(event.id);
+      await cursorStore.save("stream", event.cursor);
+    }
+
+    expect(processed).toStrictEqual(["E3"]);
+    expect(await cursorStore.load("stream")).toBe("cursor:E3");
+  });
+
+  it("has() returns true for an added ID and false for one that was never added", async () => {
+    const dedup = new PersistentEventDeduplicationStore();
+
+    expect(await dedup.has("known")).toBe(false);
+
+    await dedup.add("known");
+
+    expect(await dedup.has("known")).toBe(true);
+    expect(await dedup.has("unknown")).toBe(false);
+  });
+
+  it("clears all tracked IDs after clear() so previously-seen events are treated as new", async () => {
+    const dedup = new PersistentEventDeduplicationStore();
+
+    await dedup.add("E1");
+    await dedup.add("E2");
+    expect(await dedup.has("E1")).toBe(true);
+
+    await dedup.clear();
+
+    expect(await dedup.has("E1")).toBe(false);
+    expect(await dedup.has("E2")).toBe(false);
+  });
+});
